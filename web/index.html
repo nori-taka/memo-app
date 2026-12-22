@@ -284,6 +284,11 @@ const kvPut = async (k, v) => { const db = await idb(); return new Promise((res)
 async function writeText(dir, name, text) {
   const w = await (await dir.getFileHandle(name, { create: true })).createWritable(); await w.write(text); await w.close();
 }
+// 中身が同じなら書かない（OneDrive などの同期フォルダで、変わっていないファイルまで同期が走らないように）
+async function writeIfChanged(dir, name, text) {
+  try { if ((await (await (await dir.getFileHandle(name)).getFile()).text()) === text) return false; } catch {}
+  await writeText(dir, name, text); return true;
+}
 async function exists(dir, name) { try { await dir.getFileHandle(name); return true; } catch { return false; } }
 const baseName = (p) => p.split("/").pop();
 const memoFile = (m) => `${fmt(m.created_at)}_${m.id.slice(0, 8)}.md`;
@@ -299,9 +304,9 @@ function memoToMd(m) {
 }
 async function exportAll(dir, items, getUrl) {
   const filesDir = await dir.getDirectoryHandle("files", { create: true });
-  let nFiles = 0;
+  let nFiles = 0, nWritten = 0;
   for (const m of items) {
-    await writeText(dir, memoFile(m), memoToMd(m));
+    if (await writeIfChanged(dir, memoFile(m), memoToMd(m))) nWritten++;
     for (const a of m.attachments || []) {
       const n = baseName(a.path);
       if (await exists(filesDir, n)) continue;
@@ -315,8 +320,8 @@ async function exportAll(dir, items, getUrl) {
     "> 読書・日記メモアプリからの書き出し。直接編集しない（アプリで直して、もう一度書き出す）。", "",
     "| 日付 | 種類 | タイトル | 書名 | ファイル |", "|---|---|---|---|---|",
     ...items.map((m) => `| ${fmt(m.created_at)} | ${KIND[m.kind] || m.kind} | ${cell(autoTitle(m))} | ${cell(m.book || "")} | [${memoFile(m)}](${memoFile(m)}) |`), ""];
-  await writeText(dir, "INDEX.md", idx.join("\n"));
-  return { memos: items.length, files: nFiles };
+  await writeIfChanged(dir, "INDEX.md", idx.join("\n"));
+  return { memos: items.length, written: nWritten, files: nFiles };
 }
 $("#export").onclick = async () => {
   const btn = $("#export"); btn.disabled = true;
@@ -336,7 +341,7 @@ $("#export").onclick = async () => {
     }
     await reload();
     const r = await exportAll(dir, memos, (p) => store.fileUrl(p));
-    toast(`書き出しました（メモ${r.memos}件・新しい添付${r.files}件）`);
+    toast(`書き出しました（新規・更新${r.written}件／変化なし${r.memos - r.written}件・新しい添付${r.files}件）`);
   } catch (e) { if (e.name !== "AbortError") toast("書き出せませんでした: " + (e.message || e)); }
   btn.disabled = false;
 };
